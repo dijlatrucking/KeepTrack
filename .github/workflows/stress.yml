@@ -40,9 +40,14 @@ jobs:
         run: |
           set -o pipefail
           npx firebase emulators:exec --only firestore,auth --project demo-keeptrack "node e2e.mjs" 2>&1 | tee e2e.log
+      - name: Google sign-in
+        if: always()
+        run: |
+          set -o pipefail
+          npx firebase emulators:exec --only firestore,auth --project demo-keeptrack "node google.mjs" 2>&1 | tee google.log
       - name: Post logs as notes
         if: always()
-        run: node report-logs.mjs drive.log rules.log e2e.log
+        run: node report-logs.mjs drive.log rules.log e2e.log google.log
       - name: Save screenshots
         if: always()
         uses: actions/upload-artifact@v4

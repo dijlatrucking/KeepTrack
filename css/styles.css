@@ -321,3 +321,9 @@ details.stub summary { display: flex; justify-content: space-between; gap: 12px;
 .acct-row .grow { min-width: 0; flex: 1 1 220px; }
 .acct-row .strong .pill { margin-left: 2px; vertical-align: 1px; }
 .step-btn { margin-top: 8px; }
+
+/* Google sign-in */
+.btn-google { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+.btn-google svg { flex: none; }
+.or-line { display: flex; align-items: center; gap: 10px; color: var(--muted, #6b7280); font-size: 13px; }
+.or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }

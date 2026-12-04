@@ -6,6 +6,7 @@ import {
 import { loginEmail, cleanUsername, USERNAME_RE, USERNAME_HELP, loginName } from "./login.js";
 import { h, field, input, passwordInput, btn, toast, friendlyError } from "./ui.js";
 import { loadCarriers } from "./data.js";
+import { googleSignIn, googleButton, googleLinkControl, signedInWithGoogle } from "./google.js";
 import ownerViews, { sections as ownerSections } from "./views/owner.js";
 import dispatcherViews, { sections as dispatcherSections } from "./views/dispatcher.js";
 import carrierViews, { sections as carrierSections } from "./views/carrier.js";
@@ -67,6 +68,15 @@ function renderAuth(mode = "signin") {
     try { lastPassword = signin.password.value; await signInWithEmailAndPassword(auth, loginEmail(signin.username.value), signin.password.value); }
     catch (x) { err.textContent = friendlyError(x); busy(signin, false); }
   } },
+    googleButton(async (e) => {
+      busy(signin, true); err.textContent = "";
+      const msg = await googleSignIn((on) => (signingUp = on));
+      if (!msg) { if (!auth.currentUser) busy(signin, false); return; }
+      if (auth.currentUser) { err.textContent = msg; busy(signin, false); return; }
+      pendingAuthError = msg;
+      renderAuth("signin");
+    }),
+    h("div", { class: "or-line" }, h("span", null, "or use your username")),
     field("Username", userField(), "Older accounts can use their email here."),
     field("Password", passwordInput("password", { autocomplete: "current-password", required: true })),
     btn("Sign in", null, "primary", { type: "submit" }),
@@ -361,10 +371,15 @@ async function renderShell(user, profile) {
         h("div", { class: "site-footer-inner" },
           h("span", null, `© ${new Date().getFullYear()} KeepTrack · A Spartan Groups LLC service`),
           h("span", null, `Signed in as ${loginName(user, profile)} · `,
-            h("button", { type: "button", class: "btn-link footer-link", onClick: () => changePassword(user) }, "Change password"))))));
+            h("button", { type: "button", class: "btn-link footer-link", onClick: () => changePassword(user) }, "Change password"),
+            " · ", googleLinkControl(user))))));
   show();
   // signed in with a password the owner gave them: ask them to pick their own (once per sign-in)
-  if (profile.tempPassword && !askedNewPassword) { askedNewPassword = true; changePassword(user, { forced: true }); }
+  // (not when they came in with Google: they never typed the password they were given)
+  if (profile.tempPassword && !askedNewPassword) {
+    askedNewPassword = true;
+    if (!(await signedInWithGoogle(user)) && token === renderToken) changePassword(user, { forced: true });
+  }
 }
 
 // ---------- Boot ----------

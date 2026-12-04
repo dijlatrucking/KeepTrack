@@ -272,7 +272,7 @@ await run("Owner signs in and lands on Overview", async () => {
   owner = await open("owner");
   await owner.getByLabel("Username").fill("owner@test.dev"); // older email accounts still sign in
   await owner.getByLabel("Password").fill("owner-pass-1");
-  await owner.getByRole("button", { name: "Sign in" }).click();
+  await owner.getByRole("button", { name: "Sign in", exact: true }).click();
   await heading(owner, "Overview");
 });
 
@@ -451,10 +451,10 @@ await run("Driver changes their password, signs out, and signs back in with user
   await driver.getByRole("button", { name: "Sign out" }).click();
   await driver.getByLabel("Username").fill("drew");
   await driver.getByLabel("Password").fill("driver-pass-1");
-  await driver.getByRole("button", { name: "Sign in" }).click();
+  await driver.getByRole("button", { name: "Sign in", exact: true }).click();
   await driver.locator(".form-error", { hasText: "Wrong username or password" }).waitFor();
   await driver.getByLabel("Password").fill("driver-pass-2");
-  await driver.getByRole("button", { name: "Sign in" }).click();
+  await driver.getByRole("button", { name: "Sign in", exact: true }).click();
   await heading(driver, "Loads");
   await driver.getByText("Signed in as drew").waitFor();
   expectAuthFail.delete("driver");
@@ -992,7 +992,7 @@ await run("Nina signs in with what the owner sent and is asked to pick her own p
   await nina.getByLabel("Password").fill(ninaStart);
   await nina.getByRole("button", { name: "Show" }).click(); // check what she typed
   if ((await nina.getByLabel("Password").getAttribute("type")) !== "text") throw new Error("Show didn't work on the sign-in page");
-  await nina.getByRole("button", { name: "Sign in" }).click();
+  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
   const dlg = nina.locator("dialog[open]");
   await dlg.getByRole("heading", { name: "Pick your own password" }).waitFor();
   if (await dlg.locator('input[name="current"]').count()) throw new Error("Shouldn't ask for the password she just typed");
@@ -1039,10 +1039,10 @@ await run("Nina's old password stops working and the new one works", async () =>
   await nina.getByRole("button", { name: "Sign out" }).click();
   await nina.getByLabel("Username").fill("nina.new");
   await nina.getByLabel("Password").fill("nina-own-77");
-  await nina.getByRole("button", { name: "Sign in" }).click();
+  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
   await nina.locator(".form-error", { hasText: "Wrong username or password" }).waitFor();
   await nina.getByLabel("Password").fill("reset-5678");
-  await nina.getByRole("button", { name: "Sign in" }).click();
+  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
   await heading(nina, "Loads");
   await nina.waitForTimeout(500);
   if (await nina.locator("dialog[open]").count()) throw new Error("Asked to pick a password even though the owner said not to");

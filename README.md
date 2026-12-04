@@ -15,13 +15,14 @@ Paperwork flows up: driver uploads → dispatch approves → carrier admin and o
 
 ## Stack
 
-Plain HTML/CSS/JS (no build step) on Firebase: Authentication (email/password) and Cloud Firestore, all on the free Spark plan. Scans are shrunk in the browser and stored in Firestore (`docFiles`), so Cloud Storage is not required. Security lives in `firestore.rules` (`storage.rules` is only needed if Storage is turned on later).
+Plain HTML/CSS/JS (no build step) on Firebase: Authentication (username/password, plus optional Google sign-in) and Cloud Firestore, all on the free Spark plan. Scans are shrunk in the browser and stored in Firestore (`docFiles`), so Cloud Storage is not required. Security lives in `firestore.rules` (`storage.rules` is only needed if Storage is turned on later).
 
 ## One-time setup (can all be done from a phone browser)
 
 1. **Firebase console → project KeepTrack**
    - Add app → Web → nickname `KeepTrack` → Register. Copy the `firebaseConfig` values into `js/firebase-config.js`.
    - Authentication → Get started → Email/Password → Enable.
+   - Authentication → Sign-in method → Add new provider → Google → Enable → pick a support email → Save.
    - Firestore Database → Create database → production mode.
    - (Optional, later) Storage → Get started. Not needed: scans are saved in Firestore.
 2. **Paste the security rules**
@@ -39,6 +40,16 @@ Plain HTML/CSS/JS (no build step) on Firebase: Authentication (email/password) a
    - Invite a carrier admin for each carrier, and dispatchers from Team. Each invite code works once.
    - Or let them sign up with **Request access**: they show up under Access requests (and on Overview), and one tap approves them. Approving a carrier creates the company too.
    - Carrier admins invite their own drivers.
+
+## Signing in with Google
+
+Everyone still gets a username and password. Google is an extra, faster way in for people who want it:
+
+1. Sign in once with your username and password.
+2. At the bottom of the page, tap **Connect Google** and pick your Google account.
+3. From then on, **Sign in with Google** on the sign-in page opens the same account, with the same role and carrier.
+
+A Google account that hasn't been connected this way can't get in: it's turned away with a short explanation, and the empty login Google made is deleted right away. Someone can disconnect Google from the same spot at the bottom of the page (their password keeps working).
 
 ## Data model
 

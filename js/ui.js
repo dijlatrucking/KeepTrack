@@ -207,6 +207,12 @@ export function friendlyError(e) {
     "auth/weak-password": "Password needs at least 6 characters.",
     "auth/invalid-email": "That username doesn't look right. Use letters and numbers, no spaces.",
     "auth/requires-recent-login": "For safety, sign out and back in, then try again.",
+    "auth/popup-blocked": "Your browser blocked the Google window. Allow pop-ups for this site and try again.",
+    "auth/operation-not-allowed": "Google sign-in isn't switched on for KeepTrack yet. Ask the owner.",
+    "auth/credential-already-in-use": "That Google account is already connected to a different KeepTrack login.",
+    "auth/provider-already-linked": "Your login already has a Google account connected.",
+    "auth/account-exists-with-different-credential": "That Google account's email belongs to a KeepTrack login. Sign in with your username and password, then connect Google from the bottom of the page.",
+    "auth/unauthorized-domain": "Google sign-in isn't allowed on this web address yet. Ask the owner to add it in Firebase.",
     "permission-denied": "You don't have access to do that.",
     "not-found": "Someone else just deleted that. The page will catch up in a moment.",
   };
