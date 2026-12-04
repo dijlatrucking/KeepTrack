@@ -77,7 +77,8 @@ try {
   // 1. A driver added by Gmail
   let p = await fresh();
   await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "gina@gmail.com");
-  await p.locator(".who-role, h1:text('Almost in')").first().waitFor();
+  await p.waitForFunction(() => document.querySelector(".who-role") || [...document.querySelectorAll("h1")].some((x) => x.textContent === "Almost in"), null, { timeout: 20000 })
+    .catch(async (e) => { throw new Error(e.message + "\non screen: " + (await p.locator("body").innerText()).slice(0, 400)); });
   const acct = ((await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:query`, {
     method: "POST", headers: { "content-type": "application/json", Authorization: "Bearer owner" }, body: "{}" })).json()).userInfo || []).find((u) => u.email === "gina@gmail.com");
   if (acct && !acct.emailVerified) {
