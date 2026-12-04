@@ -136,22 +136,6 @@ export function input(name, attrs = {}) {
   return h("input", { name, class: "input", ...attrs });
 }
 
-// A password box with a Show / Hide button in it, so people can check what they typed.
-// Returns the wrapper (put it in the form); the box itself is wrapper.input.
-// shown: start with the password visible (for passwords the owner is about to send someone).
-export function passwordInput(name, attrs = {}, { shown = false } = {}) {
-  const box = input(name, { autocapitalize: "none", autocorrect: "off", spellcheck: "false", ...attrs, type: shown ? "text" : "password" });
-  const toggle = h("button", { type: "button", class: "pw-toggle" }, shown ? "Hide" : "Show");
-  const set = (show) => { box.type = show ? "text" : "password"; toggle.textContent = show ? "Hide" : "Show"; };
-  // keep the cursor (and the phone keyboard) in the box while tapping the button
-  toggle.addEventListener("mousedown", (e) => e.preventDefault());
-  toggle.addEventListener("click", (e) => { e.preventDefault(); set(box.type === "password"); });
-  const wrap = h("span", { class: "pw-wrap" }, box, toggle);
-  wrap.input = box;
-  wrap.show = set;
-  return wrap;
-}
-
 export function select(name, options, attrs = {}) {
   return h("select", { name, class: "input", ...attrs },
     options.map((o) => (typeof o === "string" ? h("option", { value: o }, o) : h("option", { value: o.value, selected: o.selected }, o.label))));
@@ -199,14 +183,11 @@ export async function guard(fn, okMsg) {
 export function friendlyError(e) {
   const code = e && e.code ? e.code : "";
   const map = {
-    "auth/invalid-credential": "Wrong username or password.",
-    "auth/wrong-password": "Wrong username or password.",
-    "auth/user-not-found": "Wrong username or password.",
     "auth/too-many-requests": "Too many tries. Wait a few minutes and try again.",
-    "auth/email-already-in-use": "That username is already taken. Try another one.",
-    "auth/weak-password": "Password needs at least 6 characters.",
-    "auth/invalid-email": "That username doesn't look right. Use letters and numbers, no spaces.",
     "auth/requires-recent-login": "For safety, sign out and back in, then try again.",
+    "auth/popup-blocked": "Your browser blocked the Google window. Allow pop-ups for this site and try again.",
+    "auth/operation-not-allowed": "Google sign-in isn't switched on for KeepTrack yet. Ask the owner.",
+    "auth/unauthorized-domain": "Google sign-in isn't allowed on this web address yet. Ask the owner to add it in Firebase.",
     "permission-denied": "You don't have access to do that.",
     "not-found": "Someone else just deleted that. The page will catch up in a moment.",
   };

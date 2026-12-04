@@ -35,14 +35,23 @@ service cloud.firestore {
         || (d.username is string && request.auth.token.email == d.username + '@keeptrack-6426e.firebaseapp.com');
     }
 
-    // Sign-up must redeem an unused invite in the same batch, and copy its role + carrier exactly.
+    // The Google (or other) email someone signed in with, if the provider vouches for it.
+    function myEmail() {
+      return request.auth.token.get('email_verified', false) == true ? request.auth.token.email.lower() : '';
+    }
+
+    // Sign-up must redeem an unused invite in the same batch, and copy its role + carrier exactly
+    // (and a dispatcher's carriers). An invite made for a Gmail address only works for that address.
     function redeemsInvite(d) {
       let before = get(invitePath(d.invite)).data;
       let after = getAfter(invitePath(d.invite)).data;
       return before.used == false
         && after.used == true && after.usedBy == request.auth.uid
         && d.role == before.role
-        && d.get('carrierId', null) == before.get('carrierId', null);
+        && d.get('carrierId', null) == before.get('carrierId', null)
+        && d.get('allCarriers', false) == before.get('allCarriers', false)
+        && d.get('assignedCarriers', []) == before.get('assignedCarriers', [])
+        && (before.get('email', '') == '' || before.email == myEmail());
     }
 
     match /users/{uid} {
@@ -51,7 +60,7 @@ service cloud.firestore {
       // The owner may add anyone (their login is made first, then the owner saves the profile).
       allow create: if isOwner() || (signedIn() && request.auth.uid == uid && (
            // Invite code: role and carrier come from the invite.
-           (request.resource.data.keys().hasOnly(['name', 'email', 'username', 'phone', 'role', 'carrierId', 'invite', 'createdAt'])
+           (request.resource.data.keys().hasOnly(['name', 'email', 'username', 'phone', 'role', 'carrierId', 'allCarriers', 'assignedCarriers', 'invite', 'createdAt'])
             && loginMatches(request.resource.data)
             && redeemsInvite(request.resource.data))
            // No code: request access and wait as "pending" until the owner approves.
@@ -75,9 +84,11 @@ service cloud.firestore {
     }
 
     match /invites/{code} {
-      // Anyone signed in may look up one code they already hold; only issuers may list them.
+      // Anyone signed in may look up one code they already hold; only issuers may list them,
+      // plus someone signing in with Google may find the invite made for their own Gmail address.
       allow get: if signedIn();
-      allow list: if isOwner() || isCarrierAdmin(resource.data.get('carrierId', ''));
+      allow list: if isOwner() || isCarrierAdmin(resource.data.get('carrierId', ''))
+        || (signedIn() && resource.data.get('email', '') != '' && resource.data.get('email', '') == myEmail());
       allow create: if request.resource.data.used == false
         && request.resource.data.createdBy == request.auth.uid
         && (isOwner()
