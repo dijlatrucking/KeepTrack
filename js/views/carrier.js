@@ -4,6 +4,7 @@ import { watch, byNewest, driverPayFor } from "../data.js";
 import { lane, shortId, openDoc, scanPicker, saveScans, docsReviewQueue, showInvite, openSubjectFiles, isExpiring, FILE_CATEGORY } from "../components.js";
 import { docActions } from "../editing.js";
 import { personLabel } from "../login.js";
+import { addPersonForm, gmailShareCard, waitingInvites } from "../accounts.js";
 import { summaryView, loadsView, expensesView, taxView, carrierSettingsCard } from "../ops.js";
 
 // The carrier these pages work on: the carrier admin's own company, or the one the owner picked.
@@ -60,7 +61,7 @@ function people(ctx, root) {
             await guard(() => deleteDoc(doc(db, "users", d.id)), "Driver removed");
           }, "ghost"))),
       edit);
-  })) : h("p", { class: "empty" }, "No drivers yet. Invite one, or add one by hand."));
+  })) : h("p", { class: "empty" }, "No drivers yet. Add one by Gmail, or add one by hand."));
 
   let driverCache = [];
   // Papers on file for each truck and driver (registration, insurance, IFTA… / CDL, med card…)
@@ -131,15 +132,19 @@ function people(ctx, root) {
       field("Rate", input("payRate", { type: "number", step: "0.01", min: "0", inputmode: "decimal", placeholder: "e.g. 0.65" })),
       field("Truck", manualTruck)),
     h("div", null, btn("Add driver", null, "primary", { type: "submit" })),
-    h("p", { class: "muted small" }, "No app login. To give them the app, use Invite driver instead."));
+    h("p", { class: "muted small" }, "No app login. To give them the app, use Add driver instead."));
   const manualBox = h("details", { class: "add" }, h("summary", null, "+ Add a driver by hand"), manualForm);
 
   root.append(
-    card("Drivers", btn("Invite driver", async () => {
-      const code = inviteCode();
-      const ok = await guard(() => setDoc(doc(db, "invites", code), { role: "driver", carrierId: cid(ctx), carrierName: ctx.carrierName(cid(ctx)), used: false, createdBy: ctx.uid, createdAt: serverTimestamp() }));
-      if (ok !== null) inviteSlot.replaceChildren(showInvite(code, "a driver"));
-    }, "primary"), inviteSlot, driversBody, manualBox),
+    card("Drivers", btn("Add driver", () => {
+      inviteSlot.replaceChildren(h("div", { class: "edit-panel" },
+        h("p", { class: "muted small" }, "They sign in with Google using this Gmail address. No password to send."),
+        addPersonForm(ctx, {
+          roles: [{ value: "driver", label: "Driver" }], role: "driver", carrierId: cid(ctx),
+          onDone: (r) => inviteSlot.replaceChildren(gmailShareCard(r)),
+          onCancel: () => inviteSlot.replaceChildren(),
+        })));
+    }, "primary"), inviteSlot, waitingInvites(ctx, [where("carrierId", "==", cid(ctx))]), driversBody, manualBox),
     card("Trucks", null, trucksBody, h("details", { class: "add" }, h("summary", null, "+ Add truck"), truckForm)));
 }
 

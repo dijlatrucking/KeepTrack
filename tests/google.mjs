@@ -1,10 +1,7 @@
-// Google sign-in test. Drives the real app in headless Chromium against the local emulators, using the
-// Auth emulator's stand-in Google window.
+// Google sign-in test with the real Google window (the Auth emulator's stand-in for it).
 // Run:  npx firebase emulators:exec --only firestore,auth --project demo-keeptrack "node google.mjs"
-//  1. A Google account nobody connected is turned away, and its empty login is removed.
-//  2. A driver signs in with username + password and connects Google from the footer.
-//  3. That driver signs in with Google and lands in their own driver screen, with no
-//     "pick your own password" prompt (they never typed the one they were given).
+//  1. A driver the carrier added by Gmail taps Sign in with Google and lands in their driver screen.
+//  2. A Google account nobody added gets the "Almost in" screen (invite code or request access), nothing more.
 import { chromium } from "playwright";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, setDoc } from "firebase/firestore";
@@ -43,16 +40,9 @@ const env = await initializeTestEnvironment({
 await env.clearFirestore();
 await fetch(`${AUTH}/emulator/v1/projects/${PROJECT}/accounts`, { method: "DELETE" });
 const seed = (fn) => env.withSecurityRulesDisabled((c) => fn(c.firestore()));
-const authUser = async (email, password) => (await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake`, {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, returnSecureToken: true }),
-})).json()).localId;
-const allLogins = async () => (await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:query`, {
-  method: "POST", headers: { "content-type": "application/json", Authorization: "Bearer owner" }, body: "{}",
-})).json()).userInfo || [];
 
 await seed((db) => setDoc(doc(db, "carriers", "c1"), { name: "Acme Freight", feePercent: 10 }));
-const driverUid = await authUser("drew.smith@keeptrack-6426e.firebaseapp.com", "diesel-4821-ridge");
-await seed((db) => setDoc(doc(db, "users", driverUid), { role: "driver", name: "Drew Smith", username: "drew.smith", carrierId: "c1", tempPassword: true }));
+await seed((db) => setDoc(doc(db, "invites", "GMAILINV01"), { email: "gina@gmail.com", name: "Gina Driver", phone: "2085550123", role: "driver", carrierId: "c1", carrierName: "Acme Freight", used: false, createdBy: "x" }));
 
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const problems = [];
@@ -84,47 +74,20 @@ async function fresh() {
 }
 
 try {
-  // 1. A stranger's Google account
+  // 1. A driver added by Gmail
   let p = await fresh();
-  await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "stranger@gmail.com");
-  await p.locator(".form-error", { hasText: "isn't connected to a KeepTrack login" }).waitFor();
-  check(true, "unconnected Google account is turned away with an explanation");
-  const strays = (await allLogins()).filter((u) => (u.providerUserInfo || []).some((x) => x.providerId === "google.com"));
-  check(strays.length === 0, "its empty login was removed (Google logins left: " + strays.length + ")");
-  await p.context().close();
-
-  // 2. Driver signs in with username + password, connects Google
-  p = await fresh();
-  await p.locator("input[name=username]").fill("drew.smith");
-  await p.locator("input[name=password]").fill("diesel-4821-ridge");
-  await p.getByRole("button", { name: "Sign in", exact: true }).click();
-  // they were given a starting password, so they're asked to pick their own
-  const forced = p.getByRole("dialog", { name: "Pick your own password" });
-  await forced.waitFor();
-  await forced.locator("input[name=next]").fill("my-own-pass-9");
-  await forced.locator("input[name=again]").fill("my-own-pass-9");
-  await forced.getByRole("button", { name: "Save and continue" }).click();
-  await forced.waitFor({ state: "detached" });
-  await googleWindow(p, () => p.getByRole("button", { name: "Connect Google" }).click(), "drew@gmail.com");
-  await p.locator(".google-link", { hasText: "Google: drew@gmail.com" }).waitFor();
-  check(true, "driver connected Google from the footer");
-  await p.getByRole("button", { name: "Sign out" }).click();
-  await p.getByRole("button", { name: "Sign in with Google" }).waitFor();
-  await p.context().close();
-
-  // owner resets the password again (temp), to prove Google sign-in skips the prompt
-  await seed((db) => setDoc(doc(db, "users", driverUid), { tempPassword: true }, { merge: true }));
-
-  // 3. Driver signs in with Google
-  p = await fresh();
-  await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "drew@gmail.com");
+  await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "gina@gmail.com");
   await p.locator(".who-role", { hasText: "Driver" }).waitFor();
-  check(await p.locator(".who-name", { hasText: "Drew Smith" }).count() === 1, "Google sign-in opens the driver's own account");
-  await p.waitForTimeout(1500);
-  check(await p.getByRole("dialog", { name: "Pick your own password" }).count() === 0, "no 'pick your own password' prompt after Google sign-in");
-  const logins = await allLogins();
-  check(logins.length === 1, "still one login for the driver (logins: " + logins.length + ")");
-  await p.screenshot({ path: OUT + "/google-driver.png" });
+  check(await p.locator(".who-name", { hasText: "Gina Driver" }).count() === 1, "driver added by Gmail signs in with Google and lands in the driver screen");
+  await p.screenshot({ path: OUT + "/google-new-driver.png" });
+  await p.context().close();
+
+  // 2. A Google account nobody added
+  p = await fresh();
+  await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "stranger@gmail.com");
+  await p.getByRole("heading", { name: "Almost in" }).waitFor();
+  check(await p.locator(".who-role").count() === 0, "a Google account nobody added only sees the 'Almost in' screen");
+  await p.screenshot({ path: OUT + "/google-almost-in.png" });
   await p.context().close();
 
   // sign-in screen screenshot

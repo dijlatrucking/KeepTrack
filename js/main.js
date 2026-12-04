@@ -1,12 +1,11 @@
 import {
-  isConfigured, auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
-  signOut, sendPasswordResetEmail, doc, getDoc, setDoc, updateDoc, onSnapshot, writeBatch, serverTimestamp, collection,
-  updatePassword, reauthenticateWithCredential, EmailAuthProvider
+  isConfigured, auth, db, onAuthStateChanged, signOut,
+  doc, getDoc, getDocs, setDoc, onSnapshot, writeBatch, serverTimestamp, collection, query, where
 } from "./fb.js";
-import { loginEmail, cleanUsername, USERNAME_RE, USERNAME_HELP, loginName } from "./login.js";
-import { h, field, input, passwordInput, btn, toast, friendlyError } from "./ui.js";
+import { loginName } from "./login.js";
+import { h, field, input, btn, friendlyError } from "./ui.js";
 import { loadCarriers } from "./data.js";
-import { googleSignIn, googleButton, googleLinkControl, signedInWithGoogle } from "./google.js";
+import { googleSignIn, googleButton } from "./google.js";
 import ownerViews, { sections as ownerSections } from "./views/owner.js";
 import dispatcherViews, { sections as dispatcherSections } from "./views/dispatcher.js";
 import carrierViews, { sections as carrierSections } from "./views/carrier.js";
@@ -35,9 +34,6 @@ let viewSubs = [];
 let shellCarrierUnsub = null;
 let renderToken = 0;
 let pendingAuthError = "";
-let signingUp = false;
-let lastPassword = ""; // the password just typed at sign-in (to finish a "pick your own password" without asking twice)
-let askedNewPassword = false;
 
 const brand = () => h("img", { class: "brand-logo", src: "img/keeptrack-logo.svg", alt: "KeepTrack", width: "161", height: "28" });
 
@@ -48,143 +44,127 @@ function clearView() {
 
 // ---------- Auth screens ----------
 
-function renderAuth(mode = "signin") {
+// Signed out: Sign in with Google is the only way in (like Dijla Ops).
+function renderAuth() {
   clearView();
+  const err = h("p", { class: "form-error", role: "alert" }, pendingAuthError);
+  pendingAuthError = "";
+  const google = googleButton(async () => {
+    google.disabled = true; err.textContent = "";
+    const msg = await googleSignIn();
+    if (msg) err.textContent = msg;
+    if (!auth.currentUser) google.disabled = false;
+  });
+  root.replaceChildren(publicPage(
+    h("div", { class: "auth-card" },
+      h("h1", null, "Sign in"),
+      h("p", { class: "muted" }, "Loads, paperwork and pay, all in one place."),
+      google,
+      h("p", { class: "muted small" }, "Use the Gmail address your carrier or dispatch added. New here? Sign in with Google, then use your invite code or request access."),
+      err)));
+}
+
+// Signed in with Google but not on KeepTrack yet. If someone added this Gmail address, the account is
+// set up from that invite right away. Otherwise: join with an invite code, or request access.
+let joinFor = "";
+async function renderJoin(user) {
+  if (joinFor === user.uid) return; // already on it (the profile check can report "no profile" twice)
+  joinFor = user.uid;
+  clearView();
+  const email = String(user.email || "").toLowerCase();
+  {
+    root.replaceChildren(publicPage(h("div", { class: "auth-card" }, h("h1", null, "Setting up your account…"), h("p", { class: "muted" }, `Signed in as ${email}.`))));
+    try {
+      const inv = email && user.emailVerified ? await getDocs(query(collection(db, "invites"), where("email", "==", email), where("used", "==", false))) : null;
+      if (inv && !inv.empty) {
+        const d = inv.docs[0];
+        await claimInvite(user, d.id, d.data(), {});
+        return; // the profile appears and the app opens by itself
+      }
+    } catch (x) { pendingAuthError = friendlyError(x); }
+  }
+  joinScreen(user, "code");
+}
+
+// Make the profile from an invite (role, carrier, and for dispatchers their carriers) and mark it used.
+async function claimInvite(user, code, i, typed) {
+  const batch = writeBatch(db);
+  const profile = {
+    name: String(typed.name || i.name || user.displayName || "").trim(), email: String(user.email || "").toLowerCase(),
+    phone: String(typed.phone || i.phone || "").trim(), role: i.role, carrierId: i.carrierId ?? null, invite: code, createdAt: serverTimestamp(),
+  };
+  if (i.role === "dispatcher" && ("allCarriers" in i || "assignedCarriers" in i)) Object.assign(profile, { allCarriers: !!i.allCarriers, assignedCarriers: i.assignedCarriers || [] });
+  batch.set(doc(db, "users", user.uid), profile);
+  batch.update(doc(db, "invites", code), { used: true, usedBy: user.uid, usedAt: serverTimestamp() });
+  await batch.commit();
+}
+
+function joinScreen(user, mode) {
+  clearView();
+  const email = String(user.email || "").toLowerCase();
   const err = h("p", { class: "form-error", role: "alert" }, pendingAuthError);
   pendingAuthError = "";
   const busy = (form, on) => form.querySelectorAll("button").forEach((b) => (b.disabled = on));
 
-  const userField = (attrs = {}) => input("username", { type: "text", autocomplete: "username", autocapitalize: "none", autocorrect: "off", spellcheck: "false", required: true, ...attrs });
-  // Sign-up: check the username before an account is made.
-  const pickUsername = (form) => {
-    const u = cleanUsername(form.username.value);
-    if (!USERNAME_RE.test(u)) throw new Error("That username won't work. " + USERNAME_HELP);
-    return u;
-  };
-
-  const signin = h("form", { class: "stack", onSubmit: async (e) => {
+  const join = h("form", { class: "stack", onSubmit: async (e) => {
     e.preventDefault();
-    busy(signin, true); err.textContent = "";
-    try { lastPassword = signin.password.value; await signInWithEmailAndPassword(auth, loginEmail(signin.username.value), signin.password.value); }
-    catch (x) { err.textContent = friendlyError(x); busy(signin, false); }
-  } },
-    googleButton(async (e) => {
-      busy(signin, true); err.textContent = "";
-      const msg = await googleSignIn((on) => (signingUp = on));
-      if (!msg) { if (!auth.currentUser) busy(signin, false); return; }
-      if (auth.currentUser) { err.textContent = msg; busy(signin, false); return; }
-      pendingAuthError = msg;
-      renderAuth("signin");
-    }),
-    h("div", { class: "or-line" }, h("span", null, "or use your username")),
-    field("Username", userField(), "Older accounts can use their email here."),
-    field("Password", passwordInput("password", { autocomplete: "current-password", required: true })),
-    btn("Sign in", null, "primary", { type: "submit" }),
-    btn("Forgot password?", async () => {
-      const typed = signin.username.value.trim();
-      if (typed.includes("@")) {
-        try { await sendPasswordResetEmail(auth, typed); toast("Reset email sent", "ok"); } catch (x) { err.textContent = friendlyError(x); }
-        return;
-      }
-      err.textContent = "Ask whoever set you up (your carrier or dispatch) to help you get back in.";
-    }, "link"));
-
-  const signup = h("form", { class: "stack", onSubmit: async (e) => {
-    e.preventDefault();
-    busy(signup, true); err.textContent = "";
-    const code = signup.code.value.trim().toUpperCase();
-    let cred = null;
-    signingUp = true;
+    busy(join, true); err.textContent = "";
+    const code = join.code.value.trim().toUpperCase();
     try {
-      const username = pickUsername(signup);
-      cred = await createUserWithEmailAndPassword(auth, loginEmail(username), signup.password.value);
-      const invRef = doc(db, "invites", code);
-      const inv = await getDoc(invRef);
+      const inv = await getDoc(doc(db, "invites", code));
       if (!inv.exists() || inv.data().used) throw new Error("That invite code isn't valid or was already used.");
       const i = inv.data();
-      const batch = writeBatch(db);
-      batch.set(doc(db, "users", cred.user.uid), {
-        name: signup.name.value.trim(), username, phone: signup.phone.value.trim(),
-        role: i.role, carrierId: i.carrierId ?? null, invite: code, createdAt: serverTimestamp(),
-      });
-      batch.update(invRef, { used: true, usedBy: cred.user.uid, usedAt: serverTimestamp() });
-      await batch.commit();
-      signingUp = false;
-    } catch (x) {
-      // Nothing was created (bad or taken username): keep what they typed and just say what's wrong.
-      if (!cred) { signingUp = false; err.textContent = friendlyError(x); busy(signup, false); return; }
-      // An account was made but sign-up didn't finish (bad invite code): remove it, then start over.
-      pendingAuthError = friendlyError(x);
-      try { await cred.user.delete(); } catch (_) {}
-      signingUp = false;
-      renderAuth("signup");
-    }
+      if (i.email && i.email !== email) throw new Error(`That invite is for ${i.email}. Sign in with that Google account instead.`);
+      await claimInvite(user, code, i, { name: join.name.value, phone: join.phone.value });
+    } catch (x) { err.textContent = friendlyError(x); busy(join, false); }
   } },
     field("Invite code", input("code", { required: true, autocomplete: "off", placeholder: "From your dispatcher or carrier", style: "text-transform:uppercase" })),
-    field("Full name", input("name", { required: true, autocomplete: "name" })),
+    field("Full name", input("name", { required: true, autocomplete: "name", value: user.displayName || "" })),
     field("Phone", input("phone", { type: "tel", autocomplete: "tel" })),
-    field("Pick a username", userField({ placeholder: "e.g. drew.smith" }), USERNAME_HELP),
-    field("Password", passwordInput("password", { autocomplete: "new-password", minlength: "6", required: true }), "At least 6 characters."),
-    btn("Create account", null, "primary", { type: "submit" }),
-    h("p", { class: "muted small" }, "No code? ", btn("Request access instead", () => renderAuth("request"), "link")));
+    btn("Join", null, "primary", { type: "submit" }));
 
-  // No invite code: sign up as "pending" and wait for the owner to approve.
+  // No invite: ask the owner for access and wait as "pending".
   const roleSel = h("select", { name: "requestedRole", class: "input" },
     h("option", { value: "carrierAdmin" }, "A carrier (I own or run trucks)"),
     h("option", { value: "dispatcher" }, "A dispatcher (joining the team)"));
   const companyBox = h("div", { class: "stack" },
-    field("Company name", input("company", { autocomplete: "organization" })),
+    field("Company name", input("company", { autocomplete: "organization", required: true })),
     h("div", { class: "form-grid" }, field("MC #", input("mc", { inputmode: "numeric" })), field("DOT #", input("dot", { inputmode: "numeric" }))));
   roleSel.addEventListener("change", () => {
     const carrier = roleSel.value === "carrierAdmin";
     companyBox.hidden = !carrier;
     companyBox.querySelector("[name=company]").required = carrier;
   });
-  companyBox.querySelector("[name=company]").required = true;
-
   const request = h("form", { class: "stack", onSubmit: async (e) => {
     e.preventDefault();
     busy(request, true); err.textContent = "";
     const carrier = roleSel.value === "carrierAdmin";
-    let cred = null;
-    signingUp = true;
     try {
-      const username = pickUsername(request);
-      cred = await createUserWithEmailAndPassword(auth, loginEmail(username), request.password.value);
-      await setDoc(doc(db, "users", cred.user.uid), {
-        name: request.name.value.trim(), username, phone: request.phone.value.trim(),
+      await setDoc(doc(db, "users", user.uid), {
+        name: request.name.value.trim(), email, phone: request.phone.value.trim(),
         role: "pending", requestedRole: roleSel.value,
         company: carrier ? request.company.value.trim() : "", mc: carrier ? request.mc.value.trim() : "", dot: carrier ? request.dot.value.trim() : "",
         note: request.note.value.trim(), createdAt: serverTimestamp(),
       });
-      signingUp = false;
-    } catch (x) {
-      if (!cred) { signingUp = false; err.textContent = friendlyError(x); busy(request, false); return; }
-      // An account was made but sign-up didn't finish (bad invite code): remove it, then start over.
-      pendingAuthError = friendlyError(x);
-      try { await cred.user.delete(); } catch (_) {}
-      signingUp = false;
-      renderAuth("request");
-    }
+    } catch (x) { err.textContent = friendlyError(x); busy(request, false); }
   } },
     field("I'm signing up as", roleSel),
     companyBox,
-    field("Full name", input("name", { required: true, autocomplete: "name" })),
+    field("Full name", input("name", { required: true, autocomplete: "name", value: user.displayName || "" })),
     field("Phone", input("phone", { type: "tel", autocomplete: "tel", required: true })),
-    field("Pick a username", userField({ placeholder: "e.g. acme.trucking" }), USERNAME_HELP),
-    field("Password", passwordInput("password", { autocomplete: "new-password", minlength: "6", required: true }), "At least 6 characters."),
     field("Anything we should know? (optional)", h("textarea", { name: "note", class: "input", rows: "2", placeholder: "Number of trucks, lanes you run, how you heard about us…" })),
     btn("Request access", null, "primary", { type: "submit" }),
-    h("p", { class: "muted small" }, "Drivers: ask your carrier for an invite code instead."));
+    h("p", { class: "muted small" }, "Drivers: ask your carrier to add your Gmail address."));
 
-  const tab = (id, label) => h("button", { type: "button", role: "tab", class: "tab" + (mode === id ? " on" : ""), "aria-selected": String(mode === id), onClick: () => renderAuth(id) }, label);
+  const tab = (id, label) => h("button", { type: "button", role: "tab", class: "tab" + (mode === id ? " on" : ""), "aria-selected": String(mode === id), onClick: () => joinScreen(user, id) }, label);
   root.replaceChildren(publicPage(
     h("div", { class: "auth-card" },
-      h("h1", null, mode === "signin" ? "Sign in" : mode === "signup" ? "Join with an invite code" : "Request access"),
-      h("p", { class: "muted" }, "Loads, paperwork and pay, all in one place."),
-      h("div", { class: "tabs tabs-3", role: "tablist" }, tab("signin", "Sign in"), tab("signup", "Invite code"), tab("request", "Request access")),
-      mode === "signin" ? signin : mode === "signup" ? signup : request,
-      err)));
+      h("h1", null, "Almost in"),
+      h("p", { class: "muted" }, `${email} isn't on KeepTrack yet. If your carrier or dispatch added you, check it's the same Gmail address. Otherwise:`),
+      h("div", { class: "tabs", role: "tablist" }, tab("code", "Invite code"), tab("request", "Request access")),
+      mode === "code" ? join : request,
+      err,
+      btn("Use a different Google account", () => { joinFor = ""; signOut(auth); }, "link"))));
 }
 
 function renderPending(user, profile) {
@@ -215,57 +195,15 @@ function renderNoProfile(user) {
   clearView();
   root.replaceChildren(publicPage(h("div", { class: "auth-card" },
     h("h1", null, "Setting up your account…"),
-    h("p", { class: "muted" }, `Signed in as ${loginName(user)}. If this screen doesn't change, your account doesn't have access yet. Ask for a new invite code.`),
+    h("p", { class: "muted" }, `Signed in as ${loginName(user)}. If this screen doesn't change, your account doesn't have access yet. Ask whoever added you.`),
     btn("Sign out", () => signOut(auth)))));
-}
-
-// Anyone signed in can change their own password (they type the current one first).
-// forced: they signed in with a password the owner gave them and are asked to pick their own.
-function changePassword(user, { forced = false } = {}) {
-  const err = h("p", { class: "form-error", role: "alert" });
-  const dlg = h("dialog", { class: "dialog", "aria-label": forced ? "Pick your own password" : "Change password" });
-  const close = () => { dlg.close(); dlg.remove(); };
-  const knowCurrent = forced && !!lastPassword;
-  const form = h("form", { class: "stack", onSubmit: async (e) => {
-    e.preventDefault();
-    err.textContent = "";
-    if (form.next.value !== form.again.value) { err.textContent = "The new passwords don't match."; return; }
-    const current = knowCurrent ? lastPassword : form.current.value;
-    if (form.next.value === current) { err.textContent = "Pick a password different from the one you were given."; return; }
-    form.querySelectorAll("button").forEach((b) => (b.disabled = true));
-    try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
-      await updatePassword(user, form.next.value);
-      lastPassword = "";
-      try { await updateDoc(doc(db, "users", user.uid), { tempPassword: false }); } catch (_) {}
-      toast(forced ? "You're all set" : "Password changed", "ok");
-      close();
-    } catch (x) {
-      const wrong = x && ["auth/invalid-credential", "auth/wrong-password", "auth/invalid-login-credentials", "auth/user-mismatch"].includes(x.code);
-      err.textContent = wrong ? (forced ? "That temporary password isn't right." : "Your current password isn't right.") : friendlyError(x);
-      form.querySelectorAll("button").forEach((b) => (b.disabled = false));
-    }
-  } },
-    h("h2", null, forced ? "Pick your own password" : "Change password"),
-    h("p", { class: "muted small" }, forced
-      ? `Signed in as ${loginName(user)} with a password you were given. Choose your own to keep going.`
-      : "Signed in as " + loginName(user)),
-    knowCurrent ? null : field(forced ? "Password you were given" : "Current password", passwordInput("current", { autocomplete: "current-password", required: true })),
-    field("New password", passwordInput("next", { autocomplete: "new-password", minlength: "6", required: true }), "At least 6 characters."),
-    field("New password again", passwordInput("again", { autocomplete: "new-password", minlength: "6", required: true })),
-    err,
-    h("div", { class: "row-inline" }, btn(forced ? "Save and continue" : "Save", null, "primary", { type: "submit" }),
-      forced ? btn("Sign out", () => { close(); signOut(auth); }, "ghost") : btn("Cancel", close, "ghost")));
-  dlg.append(form);
-  dlg.addEventListener("cancel", (e) => { e.preventDefault(); if (!forced) close(); });
-  document.body.append(dlg);
-  dlg.showModal();
 }
 
 // ---------- App shell ----------
 
 async function renderShell(user, profile) {
   clearView();
+  joinFor = "";
   if (profile.role === "pending") return renderPending(user, profile);
   const role = ROLES[profile.role];
   if (!role) return renderNoProfile(user);
@@ -370,16 +308,8 @@ async function renderShell(user, profile) {
       h("footer", { class: "site-footer" },
         h("div", { class: "site-footer-inner" },
           h("span", null, `© ${new Date().getFullYear()} KeepTrack · A Spartan Groups LLC service`),
-          h("span", null, `Signed in as ${loginName(user, profile)} · `,
-            h("button", { type: "button", class: "btn-link footer-link", onClick: () => changePassword(user) }, "Change password"),
-            " · ", googleLinkControl(user))))));
+          h("span", null, `Signed in as ${loginName(user, profile)}`)))));
   show();
-  // signed in with a password the owner gave them: ask them to pick their own (once per sign-in)
-  // (not when they came in with Google: they never typed the password they were given)
-  if (profile.tempPassword && !askedNewPassword) {
-    askedNewPassword = true;
-    if (!(await signedInWithGoogle(user)) && token === renderToken) changePassword(user, { forced: true });
-  }
 }
 
 // ---------- Boot ----------
@@ -389,14 +319,14 @@ if (!isConfigured) {
 } else {
   onAuthStateChanged(auth, (user) => {
     if (profileUnsub) { profileUnsub(); profileUnsub = null; }
-    if (!user) { askedNewPassword = false; return signingUp ? null : renderAuth(); }
+    if (!user) { joinFor = ""; return renderAuth(); }
     renderNoProfile(user);
     let lastKey = "";
     // Wait for the server-confirmed profile: right after sign-up the local copy exists a moment
     // before the server has it, and queries sent in that gap would be refused.
     profileUnsub = onSnapshot(doc(db, "users", user.uid), { includeMetadataChanges: true }, (snap) => {
       if (snap.metadata.hasPendingWrites) return;
-      if (!snap.exists()) return renderNoProfile(user);
+      if (!snap.exists()) { lastKey = ""; return renderJoin(user); }
       const p = snap.data();
       // Re-render the shell only when access-relevant fields change (a driver's truck decides which papers they can read).
       const key = JSON.stringify([p.role, p.carrierId, p.allCarriers, p.assignedCarriers, p.name, p.truckId || null]);

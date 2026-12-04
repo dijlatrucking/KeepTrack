@@ -77,6 +77,8 @@ await env.withSecurityRulesDisabled(async (c) => {
   await put("invites/CAB", { role: "carrierAdmin", carrierId: "B", used: false, createdBy: "owner" });
   await put("invites/DISP", { role: "dispatcher", carrierId: null, used: false, createdBy: "owner" });
   await put("invites/OWN2", { role: "driver", carrierId: "A", used: false, createdBy: "adminA" });
+  await put("invites/GDRV", { email: "gina@gmail.com", name: "Gina", role: "driver", carrierId: "A", used: false, createdBy: "adminA" });
+  await put("invites/GDSP", { email: "dan@gmail.com", role: "dispatcher", carrierId: null, allCarriers: false, assignedCarriers: ["A"], used: false, createdBy: "owner" });
   await put("requests/R1", { carrierId: "A", createdBy: "adminA", status: "open", text: "Reno to Boise" });
   await put("requests/R2", { carrierId: "B", createdBy: "adminB", status: "open", text: "Denver" });
   await put("expenses/EA", { carrierId: "A", cat: "Insurance", amount: 1200 });
@@ -169,6 +171,22 @@ await deny("burn someone's invite without signing up", () => updateDoc(doc(as("n
   b.update(doc(db, "invites/DRVA"), { used: true, usedBy: "new12" });
   await deny("reuse that same invite a second time", () => b.commit());
 }
+
+// ---------- Google sign-in: invites made for a Gmail address ----------
+const asGoogle = (uid, email, verified = true) => env.authenticatedContext(uid, { email, email_verified: verified, firebase: { sign_in_provider: "google.com" } }).firestore();
+const gmailJoin = (db, uid, code, data) => { const b = writeBatch(db); b.set(doc(db, "users/" + uid), { name: "x", email: "x", invite: code, createdAt: new Date(), ...data }); b.update(doc(db, "invites/" + code), { used: true, usedBy: uid, usedAt: new Date() }); return b.commit(); };
+await allow("a Google user finds the invite made for their Gmail", () => getDocs(q(asGoogle("g1", "Gina@gmail.com"), "invites", eq("email", "gina@gmail.com"), eq("used", false))));
+await deny("a Google user lists invites made for someone else's Gmail", () => getDocs(q(asGoogle("g1", "gina@gmail.com"), "invites", eq("email", "dan@gmail.com"))));
+await deny("an unverified email can't find a Gmail invite", () => getDocs(q(asGoogle("g1", "gina@gmail.com", false), "invites", eq("email", "gina@gmail.com"))));
+await deny("someone else uses a Gmail invite's code", () => gmailJoin(asGoogle("g2", "mallory@gmail.com"), "g2", "GDRV", { role: "driver", carrierId: "A" }));
+await deny("a Gmail invite for a driver used to become carrier admin", () => gmailJoin(asGoogle("g1", "gina@gmail.com"), "g1", "GDRV", { role: "carrierAdmin", carrierId: "A" }));
+await deny("a dispatcher Gmail invite used to get all carriers", () => gmailJoin(asGoogle("g3", "dan@gmail.com"), "g3", "GDSP", { role: "dispatcher", carrierId: null, allCarriers: true, assignedCarriers: ["A"] }));
+await allow("the right Gmail joins from its invite", () => gmailJoin(asGoogle("g1", "gina@gmail.com"), "g1", "GDRV", { role: "driver", carrierId: "A" }));
+await allow("a dispatcher's Gmail invite brings their carriers along", () => gmailJoin(asGoogle("g3", "dan@gmail.com"), "g3", "GDSP", { role: "dispatcher", carrierId: null, allCarriers: false, assignedCarriers: ["A"] }));
+await allow("a Google user with no invite requests access", () => setDoc(doc(asGoogle("g4", "newco@gmail.com"), "users/g4"), { name: "x", email: "newco@gmail.com", phone: "1", role: "pending", requestedRole: "carrierAdmin", company: "C", mc: "", dot: "", note: "", createdAt: new Date() }));
+await deny("a carrier admin makes a Gmail invite for a dispatcher", () => setDoc(doc(as("adminA"), "invites/GBAD"), { email: "x@gmail.com", role: "dispatcher", carrierId: null, used: false, createdBy: "adminA" }));
+await allow("a carrier admin adds a driver by Gmail", () => setDoc(doc(as("adminA"), "invites/GOK"), { email: "y@gmail.com", name: "Y", phone: "", role: "driver", carrierId: "A", carrierName: "A", used: false, createdBy: "adminA", createdAt: new Date() }));
+await allow("a carrier admin checks their own pending Gmail invites", () => getDocs(q(as("adminA"), "invites", eq("email", "y@gmail.com"), eq("used", false), eq("carrierId", "A"))));
 
 // ---------- Pending users ----------
 await deny("pending user reads carriers", () => getDoc(doc(as("pend1"), "carriers/A")));

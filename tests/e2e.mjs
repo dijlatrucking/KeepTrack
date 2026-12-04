@@ -26,11 +26,19 @@ for (const p of ["index.html", "manifest.webmanifest", "css", "js", "img"]) cpSy
 const cfgPath = SITE + "/js/firebase-config.js";
 writeFileSync(cfgPath, readFileSync(cfgPath, "utf8").replace(/projectId: "[^"]+"/, `projectId: "${PROJECT}"`));
 const fbPath = SITE + "/js/fb.js";
-writeFileSync(fbPath, readFileSync(fbPath, "utf8") + `
+// "Sign in with Google" without the Google window: the Auth emulator takes a made-up Google token for
+// whatever Gmail the test put in window.__googleAs (none = the person closed the window).
+writeFileSync(fbPath, readFileSync(fbPath, "utf8").replace("GoogleAuthProvider, signInWithPopup", "GoogleAuthProvider") + `
+import { signInWithCredential as __sic, GoogleAuthProvider as __G } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+const __cred = () => {
+  const e = window.__googleAs;
+  if (!e) { const x = new Error("closed"); x.code = "auth/popup-closed-by-user"; throw x; }
+  return __G.credential(JSON.stringify({ sub: "g-" + e, email: e, email_verified: true }));
+};
+export const signInWithPopup = async (a) => __sic(a, __cred());
 import { connectAuthEmulator as __cae } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { connectFirestoreEmulator as __cfe } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 __cae(auth, "http://127.0.0.1:9099", { disableWarnings: true });
-authHooks.push((a) => __cae(a, "http://127.0.0.1:9099", { disableWarnings: true }));
 __cfe(db, "127.0.0.1", 8080);
 `);
 const server = spawn("python3", ["-m", "http.server", String(PORT), "--directory", SITE], { stdio: "ignore" });
@@ -158,8 +166,11 @@ async function authUser(email, password) {
 const seed = (fn) => env.withSecurityRulesDisabled((c) => fn(c.firestore()));
 const adminDocs = async (coll) => { let out = []; await seed(async (db) => { out = (await getDocs(collection(db, coll))).docs.map((d) => ({ id: d.id, ...d.data() })); }); return out; };
 
-const ownerUid = await authUser("owner@test.dev", "owner-pass-1");
-await seed((db) => setDoc(doc(db, "users", ownerUid), { role: "owner", name: "Test Owner", email: "owner@test.dev" }));
+let ownerUid = ""; // the owner signs in with Google first; their profile is made by hand, like the README says
+const uidOf = async (email) => {
+  const r = await (await fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:query`, { method: "POST", headers: { "content-type": "application/json", Authorization: "Bearer owner" }, body: "{}" })).json();
+  return ((r.userInfo || []).find((u) => u.email === email) || {}).localId;
+};
 
 // ---------- Harness ----------
 const results = [];
@@ -202,6 +213,8 @@ async function open(who, viewport = { width: 1280, height: 900 }) {
   await p.goto(BASE);
   return p;
 }
+// Tap "Sign in with Google" and pick this Gmail account.
+const googleIn = async (p, email) => { await p.evaluate((e) => (window.__googleAs = e), email); await p.getByRole("button", { name: "Sign in with Google" }).click(); };
 const toast = (p, text) => p.locator(".toast", { hasText: text }).first().waitFor();
 const waitFor = async (fn, what, ms = 15000) => { const t0 = Date.now(); while (!(await fn())) { if (Date.now() - t0 > ms) throw new Error(what); await new Promise((r) => setTimeout(r, 200)); } };
 // The backup report: always the one "KeepTrack backup report", replaced each time it's made.
@@ -270,9 +283,11 @@ const tinyPdf = Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endob
 let owner, carrier, dispatcher, driver, driverCode;
 await run("Owner signs in and lands on Overview", async () => {
   owner = await open("owner");
-  await owner.getByLabel("Username").fill("owner@test.dev"); // older email accounts still sign in
-  await owner.getByLabel("Password").fill("owner-pass-1");
-  await owner.getByRole("button", { name: "Sign in", exact: true }).click();
+  if (await owner.getByLabel("Password").count()) throw new Error("There should be no password sign-in any more");
+  await googleIn(owner, "owner@gmail.com");
+  await heading(owner, "Almost in");
+  ownerUid = await uidOf("owner@gmail.com");
+  await seed((db) => setDoc(doc(db, "users", ownerUid), { role: "owner", name: "Test Owner", email: "owner@gmail.com" }));
   await heading(owner, "Overview");
 });
 
@@ -295,14 +310,14 @@ await run("The KeepTrack logo shows in the header, and the tab icon, home-screen
 // ---------- 2. Carrier requests access, owner approves ----------
 await run("Carrier requests access and sees the waiting screen", async () => {
   carrier = await open("carrier");
+  await googleIn(carrier, "carla@gmail.com");
+  await heading(carrier, "Almost in");
   await carrier.getByRole("tab", { name: "Request access" }).click();
   await carrier.getByLabel("Company name").fill("Test Carrier A");
   await carrier.getByLabel("MC #").fill("123456");
   await carrier.getByLabel("DOT #").fill("7654321");
   await carrier.getByLabel("Full name").fill("Carla Carrier");
   await carrier.getByLabel("Phone").fill("2085550100");
-  await carrier.getByLabel("Pick a username").fill("carla.carrier");
-  await carrier.getByLabel("Password").fill("carrier-pass-1");
   await carrier.getByRole("button", { name: "Request access" }).click();
   await heading(carrier, "Request received");
 });
@@ -323,12 +338,11 @@ await run("Carrier's waiting screen opens into the carrier dashboard by itself",
 // ---------- 3. Dispatcher requests access, owner approves + assigns ----------
 await run("Dispatcher requests access", async () => {
   dispatcher = await open("dispatcher");
+  await googleIn(dispatcher, "dana@gmail.com");
   await dispatcher.getByRole("tab", { name: "Request access" }).click();
   await dispatcher.getByLabel("I'm signing up as").selectOption("dispatcher");
   await dispatcher.getByLabel("Full name").fill("Dana Dispatch");
   await dispatcher.getByLabel("Phone").fill("2085550101");
-  await dispatcher.getByLabel("Pick a username").fill("dana.dispatch");
-  await dispatcher.getByLabel("Password").fill("dispatch-pass-1");
   await dispatcher.getByRole("button", { name: "Request access" }).click();
   await heading(dispatcher, "Request received");
 });
@@ -361,103 +375,67 @@ await run("Carrier adds a truck", async () => {
   await carrier.locator("td", { hasText: "Unit 7" }).first().waitFor();
 });
 
-await run("Carrier creates a driver invite code", async () => {
-  await carrier.getByRole("button", { name: "Invite driver" }).click();
-  driverCode = (await carrier.locator(".invite-code").first().innerText()).trim();
-  if (!/^[A-Z0-9]{10}$/.test(driverCode)) throw new Error("Bad invite code: " + driverCode);
+await run("Carrier adds a driver by Gmail address and sees them waiting", async () => {
+  await carrier.getByRole("button", { name: "Add driver" }).click();
+  const F = carrier.locator("form", { has: carrier.getByLabel("Gmail address") });
+  await F.getByLabel("Full name").fill("Drew Driver");
+  await F.getByLabel("Phone").fill("2085550102");
+  await F.getByLabel("Gmail address").fill(" Drew@Gmail.com ");
+  await F.getByRole("button", { name: "Add person" }).click();
+  await toast(carrier, "Drew Driver can sign in with Google now");
+  await carrier.locator(".share-card").getByText('tap "Sign in with Google" with drew@gmail.com').waitFor();
+  await carrier.locator(".invite-row", { hasText: "drew@gmail.com" }).waitFor();
 });
 
-await run("A bad invite code is rejected and nobody gets in", async () => {
+await run("The same Gmail can't be added twice", async () => {
+  await carrier.getByRole("button", { name: "Add driver" }).click();
+  const F = carrier.locator("form", { has: carrier.getByLabel("Gmail address") });
+  await F.getByLabel("Full name").fill("Drew Again");
+  await F.getByLabel("Gmail address").fill("drew@gmail.com");
+  await F.getByRole("button", { name: "Add person" }).click();
+  await F.locator(".form-error", { hasText: "already has an invite waiting" }).waitFor();
+  await F.getByRole("button", { name: "Cancel" }).click();
+});
+
+await run("A Google account nobody added gets the 'Almost in' screen, and a bad invite code doesn't let it in", async () => {
   const p = await open("intruder", { width: 390, height: 844 });
-  await p.getByRole("tab", { name: "Invite code" }).click();
+  await googleIn(p, "intruder@gmail.com");
+  await heading(p, "Almost in");
   await p.getByLabel("Invite code").fill("NOPE000000");
   await p.getByLabel("Full name").fill("Intruder");
-  await p.getByLabel("Pick a username").fill("intruder");
-  await p.getByLabel("Password").fill("intruder-1");
-  await p.getByRole("button", { name: "Create account" }).click();
+  await p.getByRole("button", { name: "Join" }).click();
   await p.locator(".form-error", { hasText: /invite code|access/i }).waitFor();
+  if ((await adminDocs("users")).some((u) => u.name === "Intruder")) throw new Error("A profile was made");
   await p.context().close();
   delete pages.intruder;
 });
 
-await run("Driver signs up on a phone with the invite code", async () => {
+await run("Driver taps Sign in with Google on a phone and lands in the driver app", async () => {
   driver = await open("driver", { width: 390, height: 844 });
-  await driver.getByRole("tab", { name: "Invite code" }).click();
-  await driver.getByLabel("Invite code").fill(driverCode.toLowerCase());
-  await driver.getByLabel("Full name").fill("Drew Driver");
-  await driver.getByLabel("Phone").fill("2085550102");
-  await driver.getByLabel("Pick a username").fill("Drew"); // usernames aren't case-sensitive
-  await driver.getByLabel("Password").fill("driver-pass-1");
-  await driver.getByRole("button", { name: "Create account" }).click();
+  await googleIn(driver, "drew@gmail.com");
   await heading(driver, "Loads");
   await driver.getByText("No active loads").waitFor();
+  await carrier.locator(".invite-row", { hasText: "drew@gmail.com" }).waitFor({ state: "detached" });
+  const p = (await adminDocs("users")).find((u) => u.email === "drew@gmail.com");
+  if (!p || p.role !== "driver" || p.name !== "Drew Driver" || p.phone !== "2085550102") throw new Error("Profile not made from the invite: " + JSON.stringify(p));
 });
 
-await run("The same invite code can't be used twice", async () => {
+await run("Someone else's Google account can't use the driver's invite", async () => {
   const p = await open("reuser", { width: 390, height: 844 });
-  await p.getByRole("tab", { name: "Invite code" }).click();
-  await p.getByLabel("Invite code").fill(driverCode);
-  await p.getByLabel("Full name").fill("Second Person");
-  await p.getByLabel("Pick a username").fill("second.person");
-  await p.getByLabel("Password").fill("second-1");
-  await p.getByRole("button", { name: "Create account" }).click();
-  await p.locator(".form-error", { hasText: /invite code|access/i }).waitFor();
+  await googleIn(p, "second.person@gmail.com");
+  await heading(p, "Almost in");
   await p.context().close();
   delete pages.reuser;
 });
 
-await run("A taken username is refused with a clear message, and no account is left behind", async () => {
-  const p = await open("copycat", { width: 390, height: 844 });
-  await p.getByRole("tab", { name: "Request access" }).click();
-  await p.getByLabel("I'm signing up as").selectOption("dispatcher");
-  await p.getByLabel("Full name").fill("Copy Cat");
-  await p.getByLabel("Phone").fill("2085550111");
-  await p.getByLabel("Pick a username").fill("Carla.Carrier");
-  await p.getByLabel("Password").fill("copycat-1");
-  await p.getByRole("button", { name: "Request access" }).click();
-  await p.locator(".form-error", { hasText: "That username is already taken" }).waitFor();
-  await p.getByLabel("Pick a username").fill("carla carrier");
-  await p.getByLabel("Password").fill("copycat-1");
-  await p.getByRole("button", { name: "Request access" }).click();
-  await p.locator(".form-error", { hasText: "That username won't work" }).waitFor();
-  await p.context().close();
-  delete pages.copycat;
-});
-
-await run("Driver changes their password, signs out, and signs back in with username + new password", async () => {
-  expectAuthFail.add("driver");
-  await driver.getByRole("button", { name: "Change password" }).click();
-  const dlg = driver.locator("dialog[open]");
-  await dlg.locator('input[name="current"]').fill("wrong-one");
-  const next = dlg.locator('input[name="next"]');
-  await next.fill("driver-pass-2");
-  // Show / Hide: see what you typed, without the cursor (or phone keyboard) leaving the box
-  if ((await next.getAttribute("type")) !== "password") throw new Error("The new password should start hidden");
-  const nextBox = dlg.locator(".pw-wrap", { has: driver.locator('input[name="next"]') });
-  await nextBox.getByRole("button", { name: "Show" }).click();
-  if ((await next.getAttribute("type")) !== "text") throw new Error("Show didn't show the password");
-  if (!(await next.evaluate((el) => document.activeElement === el))) throw new Error("Tapping Show took the cursor out of the box");
-  if ((await next.inputValue()) !== "driver-pass-2") throw new Error("Showing it changed what was typed");
-  await nextBox.getByRole("button", { name: "Hide" }).click();
-  if ((await next.getAttribute("type")) !== "password") throw new Error("Hide didn't hide it again");
-  await dlg.locator('input[name="again"]').fill("driver-pass-2");
-  await dlg.getByRole("button", { name: "Save" }).click();
-  await dlg.getByText("Your current password isn't right.").waitFor();
-  await dlg.locator('input[name="current"]').fill("driver-pass-1");
-  await dlg.getByRole("button", { name: "Save" }).click();
-  await toast(driver, "Password changed");
+await run("Driver signs out and back in with Google; no password bits for a Google account", async () => {
+  if (await driver.getByRole("button", { name: "Change password" }).count()) throw new Error("Google accounts have no password to change");
   const menu = driver.locator(".menu-btn");
   if (await menu.isVisible()) await menu.click();
   await driver.getByRole("button", { name: "Sign out" }).click();
-  await driver.getByLabel("Username").fill("drew");
-  await driver.getByLabel("Password").fill("driver-pass-1");
-  await driver.getByRole("button", { name: "Sign in", exact: true }).click();
-  await driver.locator(".form-error", { hasText: "Wrong username or password" }).waitFor();
-  await driver.getByLabel("Password").fill("driver-pass-2");
-  await driver.getByRole("button", { name: "Sign in", exact: true }).click();
+  await googleIn(driver, "drew@gmail.com");
   await heading(driver, "Loads");
-  await driver.getByText("Signed in as drew").waitFor();
-  expectAuthFail.delete("driver");
+  await driver.getByText("Signed in as drew@gmail.com").waitFor();
 });
 
 await run("Carrier sets the driver's pay to $0.60/mile on Unit 7", async () => {
@@ -945,109 +923,28 @@ await run("Owner sees every carrier or picks one: Summary, Expenses, Accounts", 
   await owner.getByLabel("Role", { exact: true }).selectOption("all");
 });
 
-// ---------- 5b. The owner adds people and resets passwords ----------
-let ninaStart = "";
-await run("Owner adds a driver with a username and starting password, without being signed out", async () => {
+// ---------- 5b. The owner adds people by Gmail ----------
+await run("Owner adds a dispatcher by Gmail with their carriers, and the invite shows as waiting", async () => {
   await nav(owner, "Accounts");
   await owner.getByRole("button", { name: "+ Add a person" }).click();
   const F = owner.locator(".card", { has: owner.getByRole("heading", { name: "Add a person" }) });
-  await F.locator("select[name=role]").selectOption("driver");
-  await F.locator("select[name=carrierId]").selectOption({ label: "Test Carrier A" });
-  await F.getByLabel("Full name").fill("Nina New");
-  await F.getByLabel("Phone").fill("2085550177");
-  await F.getByLabel("Username").fill("Nina.New");
-  ninaStart = await F.locator("input[name=password]").inputValue();
-  if (!/^[a-z]+-\d{4}-[a-z]+$/.test(ninaStart)) throw new Error("No starting password suggested: " + ninaStart);
+  await F.locator("select[name=role]").selectOption("dispatcher");
+  await F.getByLabel("Full name").fill("Gus Google");
+  await F.getByLabel("Gmail address").fill("gus@gmail.com");
+  await F.getByLabel("Test Carrier A").check();
   await F.getByRole("button", { name: "Add person" }).click();
-  await toast(owner, "Nina New can sign in now");
-  const share = owner.locator(".share-card");
-  await share.getByText("Username: nina.new").waitFor();
-  await share.getByText("Password: " + ninaStart).waitFor();
-  await share.getByRole("link", { name: "Text it" }).waitFor();
+  await toast(owner, "Gus Google can sign in with Google now");
+  await owner.locator(".share-card").getByText("gus@gmail.com").first().waitFor();
+  await owner.locator(".invite-row", { hasText: "gus@gmail.com" }).waitFor();
   // the owner is still the owner
-  await owner.getByText("Signed in as owner@test.dev").waitFor();
-  await owner.locator(".acct-row", { hasText: "Nina New" }).getByText("Picks own password at next sign-in").waitFor();
-  const p = (await adminDocs("users")).find((u) => u.username === "nina.new");
-  if (!p || p.role !== "driver" || !p.carrierId || !p.tempPassword) throw new Error("Profile not saved right: " + JSON.stringify(p));
-});
-
-await run("A taken username is refused when adding, and no stray login is left behind", async () => {
-  expectAuthFail.add("owner"); // Google refuses the duplicate login with a 400; that's the point
-  await owner.getByRole("button", { name: "+ Add a person" }).click();
-  const F = owner.locator(".card", { has: owner.getByRole("heading", { name: "Add a person" }) });
-  await F.locator("select[name=carrierId]").selectOption({ label: "Test Carrier A" });
-  await F.getByLabel("Full name").fill("Someone Else");
-  await F.getByLabel("Username").fill("drew");
-  await F.getByRole("button", { name: "Add person" }).click();
-  await F.locator(".form-error", { hasText: "That username is already taken" }).waitFor();
-  await F.getByRole("button", { name: "Cancel" }).click();
-  if ((await adminDocs("users")).some((u) => u.name === "Someone Else")) throw new Error("A profile was saved anyway");
-  expectAuthFail.delete("owner");
-});
-
-let nina;
-await run("Nina signs in with what the owner sent and is asked to pick her own password first", async () => {
-  nina = await open("nina", { width: 390, height: 844 });
-  await nina.getByLabel("Username").fill("nina.new");
-  await nina.getByLabel("Password").fill(ninaStart);
-  await nina.getByRole("button", { name: "Show" }).click(); // check what she typed
-  if ((await nina.getByLabel("Password").getAttribute("type")) !== "text") throw new Error("Show didn't work on the sign-in page");
-  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
-  const dlg = nina.locator("dialog[open]");
-  await dlg.getByRole("heading", { name: "Pick your own password" }).waitFor();
-  if (await dlg.locator('input[name="current"]').count()) throw new Error("Shouldn't ask for the password she just typed");
-  await dlg.locator('input[name="next"]').fill(ninaStart);
-  await dlg.locator('input[name="again"]').fill(ninaStart);
-  await dlg.getByRole("button", { name: "Save and continue" }).click();
-  await dlg.getByText("Pick a password different").waitFor();
-  await dlg.locator('input[name="next"]').fill("nina-own-77");
-  await dlg.locator('input[name="again"]').fill("nina-own-77");
-  await dlg.getByRole("button", { name: "Save and continue" }).click();
-  await toast(nina, "You're all set");
-  await heading(nina, "Loads");
-  const t0 = Date.now();
-  while ((await adminDocs("users")).find((u) => u.username === "nina.new").tempPassword && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 200));
-  if ((await adminDocs("users")).find((u) => u.username === "nina.new").tempPassword) throw new Error("Flag not cleared");
-});
-
-await run("Owner checks password resets are set up, then resets Nina's password", async () => {
-  await nav(owner, "Settings");
-  const R = owner.locator(".card", { hasText: "Password resets" });
-  await R.getByRole("button", { name: "Check" }).click();
-  await R.getByText(/^Ready\./).waitFor();
-  await nav(owner, "Accounts");
-  await owner.locator(".acct-row", { hasText: "Nina New" }).getByRole("button", { name: "Reset password" }).click();
-  const dlg = owner.locator("dialog[open]");
-  // the new password is shown (it's about to be sent), with Hide for when someone's looking
-  const pw = dlg.locator("input[name=password]");
-  if ((await pw.getAttribute("type")) !== "text") throw new Error("The new password should be shown");
-  await dlg.getByRole("button", { name: "Hide" }).click();
-  if ((await pw.getAttribute("type")) !== "password") throw new Error("Hide didn't hide the new password");
-  await dlg.getByRole("button", { name: "Show" }).click();
-  await pw.fill("reset-5678");
-  await dlg.locator("input[name=temp]").uncheck();
-  await dlg.getByRole("button", { name: "Reset password" }).click();
-  await toast(owner, "New password set for Nina New");
-  await owner.locator(".share-card").getByText("Password: reset-5678").waitFor();
-  if (await owner.locator(".acct-row", { hasText: "Nina New" }).getByText("Picks own password").count()) throw new Error("Shouldn't ask her to pick one this time");
-});
-
-await run("Nina's old password stops working and the new one works", async () => {
-  expectAuthFail.add("nina");
-  const menu = nina.locator(".menu-btn");
-  if (await menu.isVisible()) await menu.click();
-  await nina.getByRole("button", { name: "Sign out" }).click();
-  await nina.getByLabel("Username").fill("nina.new");
-  await nina.getByLabel("Password").fill("nina-own-77");
-  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
-  await nina.locator(".form-error", { hasText: "Wrong username or password" }).waitFor();
-  await nina.getByLabel("Password").fill("reset-5678");
-  await nina.getByRole("button", { name: "Sign in", exact: true }).click();
-  await heading(nina, "Loads");
-  await nina.waitForTimeout(500);
-  if (await nina.locator("dialog[open]").count()) throw new Error("Asked to pick a password even though the owner said not to");
-  await nina.context().close();
-  delete pages.nina;
+  await owner.getByText("Signed in as owner@gmail.com").waitFor();
+  const gus = await open("gus");
+  await googleIn(gus, "gus@gmail.com");
+  await heading(gus, "Tasks");
+  await gus.getByText("Your carriers: Test Carrier A").waitFor();
+  await owner.locator(".invite-row", { hasText: "gus@gmail.com" }).waitFor({ state: "detached" });
+  await gus.context().close();
+  delete pages.gus;
 });
 
 await run("Nobody but the owner can reset a password through the Drive script", async () => {
@@ -1076,19 +973,18 @@ await run("Carrier sends a lane request, dispatcher replies, carrier sees the re
 // ---------- 7. Denied request ----------
 await run("Owner denies a sign-up and that person stays locked out", async () => {
   const p = await open("denied");
+  await googleIn(p, "sam@gmail.com");
   await p.getByRole("tab", { name: "Request access" }).click();
   await p.getByLabel("Company name").fill("Sketchy Freight");
   await p.getByLabel("Full name").fill("Sam Sketchy");
   await p.getByLabel("Phone").fill("2085550199");
-  await p.getByLabel("Pick a username").fill("sketchy");
-  await p.getByLabel("Password").fill("sketchy-1");
   await p.getByRole("button", { name: "Request access" }).click();
   await heading(p, "Request received");
   await nav(owner, "Access requests");
   owner.once("dialog", (d) => d.accept());
   await owner.locator(".row", { hasText: "Sketchy Freight" }).getByRole("button", { name: "Deny" }).click();
   await toast(owner, "Request denied");
-  await p.getByText(/doesn't have access/).waitFor();
+  await heading(p, "Almost in");
   await p.context().close();
   delete pages.denied;
 });
