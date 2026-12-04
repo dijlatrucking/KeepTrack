@@ -49,11 +49,12 @@ function renderAuth() {
   clearView();
   const err = h("p", { class: "form-error", role: "alert" }, pendingAuthError);
   pendingAuthError = "";
+  // The button stays tappable: if the Google window gets lost or closed, tapping again opens a new one
+  // (Firebase drops the old attempt).
   const google = googleButton(async () => {
-    google.disabled = true; err.textContent = "";
+    err.textContent = "";
     const msg = await googleSignIn();
     if (msg) err.textContent = msg;
-    if (!auth.currentUser) google.disabled = false;
   });
   root.replaceChildren(publicPage(
     h("div", { class: "auth-card" },
