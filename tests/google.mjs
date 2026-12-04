@@ -69,7 +69,10 @@ async function fresh() {
   p.setDefaultTimeout(15000);
   p.on("pageerror", (e) => problems.push("page error: " + e.message));
   p.on("requestfailed", (r) => console.log("  request failed: " + r.url().slice(0, 200)));
+  p.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") console.log("  console " + m.type() + ": " + m.text().slice(0, 200)); });
   await p.goto(BASE);
+  // let Firebase finish loading (it sets up Google's sign-in helper frame in the background)
+  await p.waitForLoadState("networkidle");
   return p;
 }
 
@@ -77,6 +80,12 @@ try {
   // 1. A driver added by Gmail
   let p = await fresh();
   await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "gina@gmail.com");
+  await p.waitForFunction(() => document.querySelector(".who-role") || [...document.querySelectorAll("h1")].some((x) => x.textContent === "Almost in"), null, { timeout: 20000 }).catch(async () => {
+    // Seen once in CI: the emulator's window closed before its answer reached the page, so the page
+    // stayed signed out (a real person would just tap again). Say so, and tap again.
+    console.log("  note: still signed out after the Google window closed; tapping Sign in with Google again");
+    await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "gina@gmail.com");
+  });
   await p.waitForFunction(() => document.querySelector(".who-role") || [...document.querySelectorAll("h1")].some((x) => x.textContent === "Almost in"), null, { timeout: 20000 })
     .catch(async (e) => { throw new Error(e.message + "\non screen: " + (await p.locator("body").innerText()).slice(0, 400)); });
   const acct = ((await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:query`, {
