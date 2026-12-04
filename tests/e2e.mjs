@@ -931,7 +931,7 @@ await run("Owner adds a dispatcher by Gmail with their carriers, and the invite 
   await F.locator("select[name=role]").selectOption("dispatcher");
   await F.getByLabel("Full name").fill("Gus Google");
   await F.getByLabel("Gmail address").fill("gus@gmail.com");
-  await F.getByLabel("Test Carrier A").check();
+  await F.getByRole("checkbox", { name: "Test Carrier A" }).check();
   await F.getByRole("button", { name: "Add person" }).click();
   await toast(owner, "Gus Google can sign in with Google now");
   await owner.locator(".share-card").getByText("gus@gmail.com").first().waitFor();
@@ -1463,7 +1463,7 @@ await run("Owner Summary across 41 carriers at volume", async () => {
 await run("An all-carriers dispatcher loads Tasks across 41 carriers", async () => {
   await seed(async (db) => {
     const { getDocs, query, collection: col, where: w } = await import("firebase/firestore");
-    const snap = await getDocs(query(col(db, "users"), w("username", "==", "dana.dispatch")));
+    const snap = await getDocs(query(col(db, "users"), w("email", "==", "dana@gmail.com")));
     await setDoc(snap.docs[0].ref, { allCarriers: true }, { merge: true });
   });
   const t0 = Date.now();

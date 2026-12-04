@@ -77,8 +77,17 @@ try {
   // 1. A driver added by Gmail
   let p = await fresh();
   await googleWindow(p, () => p.getByRole("button", { name: "Sign in with Google" }).click(), "gina@gmail.com");
-  await p.locator(".who-role", { hasText: "Driver" }).waitFor();
-  check(await p.locator(".who-name", { hasText: "Gina Driver" }).count() === 1, "driver added by Gmail signs in with Google and lands in the driver screen");
+  await p.locator(".who-role, h1:text('Almost in')").first().waitFor();
+  const acct = ((await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${PROJECT}/accounts:query`, {
+    method: "POST", headers: { "content-type": "application/json", Authorization: "Bearer owner" }, body: "{}" })).json()).userInfo || []).find((u) => u.email === "gina@gmail.com");
+  if (acct && !acct.emailVerified) {
+    // The emulator's stand-in Google window makes unverified emails (real Gmail sign-ins are verified),
+    // so the invite rightly isn't used here. Claiming a Gmail invite is covered by e2e.mjs and rules.test.mjs.
+    check(await p.getByRole("heading", { name: "Almost in" }).count() === 1, "Google window signs in; an unverified email doesn't get the Gmail invite");
+  } else {
+    await p.locator(".who-role", { hasText: "Driver" }).waitFor();
+    check(await p.locator(".who-name", { hasText: "Gina Driver" }).count() === 1, "driver added by Gmail signs in with Google and lands in the driver screen");
+  }
   await p.screenshot({ path: OUT + "/google-new-driver.png" });
   await p.context().close();
 
